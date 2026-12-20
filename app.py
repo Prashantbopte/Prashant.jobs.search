@@ -1,5 +1,5 @@
 """
-Jarvis Jobs (web). Fill in filters, press Search, open job pages to apply yourself.
+PVB Jobs Search (web). Fill in filters, press Search, open job pages to apply yourself.
 It does NOT apply to jobs for you.
 """
 import os
@@ -64,8 +64,8 @@ def search_links(title, company, city):
     }
 
 
-st.set_page_config(page_title="Jarvis Jobs", layout="wide")
-st.title("Jarvis Jobs")
+st.set_page_config(page_title="PVB Jobs Search", layout="wide")
+st.title("PVB Jobs Search")
 st.caption("Finds job listings and gives you links to apply. It never applies for you.")
 
 with st.sidebar:
