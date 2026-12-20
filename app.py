@@ -1,17 +1,18 @@
 """
-PVB Jobs Search (web). Fill in filters, press Search, open job pages to apply yourself.
+PVB Jobs Search (web).
+1. Company career pages: direct Apply links, no key needed.
+2. Adzuna search: needs a free Adzuna key.
 It does NOT apply to jobs for you.
 """
 import os
 import re
 import time
-from urllib.parse import quote_plus
 
 import pandas as pd
 import requests
 import streamlit as st
 
-from config import SKILLS
+from config import SKILLS, COMPANY_BOARDS
 
 FIELDS = [
     "Finance Analyst", "MIS Analyst", "Accounts Payable Analyst",
@@ -21,10 +22,16 @@ FIELDS = [
 CITIES = ["Bengaluru", "Pune", "Mumbai", "Gurugram", "Hyderabad",
           "Chennai", "Noida", "Kolkata", "Ahmedabad"]
 EXP_LIMITS = {"Fresher (0-1 year)": 1, "Up to 3 years": 3, "Up to 5 years": 5}
+FINANCE_WORDS = ["finance", "financial", "accounting", "accounts payable", "reconciliation",
+                 "mis ", "fp&a", "intercompany", "audit", "controller", "treasury"]
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 
-def fetch(term, city, app_id, app_key, min_salary, full_time):
+def has_word(skill, text):
+    return re.search(r"\b" + re.escape(skill) + r"\b", text) is not None
+
+
+def fetch_adzuna(term, city, app_id, app_key, min_salary, full_time):
     params = {
         "app_id": app_id, "app_key": app_key, "what": term, "where": city,
         "results_per_page": 20, "content-type": "application/json",
@@ -39,44 +46,45 @@ def fetch(term, city, app_id, app_key, min_salary, full_time):
     return resp.json().get("results", [])
 
 
-def company_link(url):
-    """Follow Adzuna's link and return the company's own page, if it leads there."""
-    try:
-        r = requests.get(url, allow_redirects=True, timeout=10, headers=HEADERS)
-        return "" if "adzuna" in r.url.lower() else r.url
-    except requests.RequestException:
-        return ""
+def greenhouse_jobs(token):
+    r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+                     headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    return [{"title": j.get("title", ""),
+             "location": j.get("location", {}).get("name", ""),
+             "link": j.get("absolute_url", "")}
+            for j in r.json().get("jobs", [])]
 
 
-def has_word(skill, text):
-    return re.search(r"\b" + re.escape(skill) + r"\b", text) is not None
+def lever_jobs(token):
+    r = requests.get(f"https://api.lever.co/v0/postings/{token}",
+                     params={"mode": "json"}, headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    return [{"title": j.get("text", ""),
+             "location": (j.get("categories") or {}).get("location", ""),
+             "link": j.get("hostedUrl", "")}
+            for j in r.json()]
 
 
-def search_links(title, company, city):
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    return {
-        "Naukri": f"https://www.naukri.com/{slug}-jobs-in-{city.lower().replace(' ', '-')}",
-        "LinkedIn": "https://www.linkedin.com/jobs/search/?keywords="
-                    + quote_plus(title) + "&location=" + quote_plus(city),
-        "Indeed": "https://in.indeed.com/jobs?q=" + quote_plus(title) + "&l=" + quote_plus(city),
-        "Company careers": "https://www.google.com/search?q="
-                           + quote_plus(f"{company} careers {title}"),
-    }
+def fetch_company_jobs(kind, token):
+    return greenhouse_jobs(token) if kind == "greenhouse" else lever_jobs(token)
 
 
 st.set_page_config(page_title="PVB Jobs Search", layout="wide")
 st.title("PVB Jobs Search")
-st.caption("Finds job listings and gives you links to apply. It never applies for you.")
+st.caption("Finds finance job listings and gives you links to apply. It never applies for you.")
 
 with st.sidebar:
     st.header("Your Adzuna keys")
+    st.caption("Only needed for section 4.")
     app_id = st.text_input("App ID", value=os.environ.get("ADZUNA_APP_ID", ""))
     app_key = st.text_input("App Key", value=os.environ.get("ADZUNA_APP_KEY", ""), type="password")
     st.caption("Get free keys at developer.adzuna.com. Keys are used only for your search and are not saved.")
 
 st.subheader("1. Paste your resume text")
+st.caption("Used only to match skills in section 4.")
 resume = st.text_area("Copy the text from your resume PDF and paste it here.",
-                      height=180, key="resume")
+                      height=150, key="resume")
 
 st.subheader("2. Filters")
 col1, col2 = st.columns(2)
@@ -94,20 +102,59 @@ with col2:
     remote = st.checkbox("Include work-from-home jobs")
     full_time = st.checkbox("Full-time only", value=True)
 
-if st.button("Search jobs", type="primary"):
+# ---------- Section 3: company career pages ----------
+st.subheader("3. Company career pages (apply directly)")
+st.caption("Checks each company's own job board. Finance-type jobs in your chosen cities are shown with a direct Apply link.")
+
+if st.button("Check company career pages", type="primary"):
+    status, found = [], []
+    for kind, token in COMPANY_BOARDS:
+        try:
+            jobs = fetch_company_jobs(kind, token)
+        except requests.RequestException:
+            status.append({"Company board": token, "Result": "Not found or not public", "Jobs checked": 0})
+            continue
+        status.append({"Company board": token, "Result": "OK", "Jobs checked": len(jobs)})
+        for j in jobs:
+            title, loc = j["title"], j["location"]
+            if not any(w in title.lower() for w in FINANCE_WORDS):
+                continue
+            loc_low = loc.lower()
+            if not (any(c.lower() in loc_low for c in cities) or "india" in loc_low):
+                continue
+            found.append({"Company": token, "Job title": title, "Location": loc, "Apply": j["link"]})
+    st.session_state["company_status"] = status
+    st.session_state["company_rows"] = found
+
+if "company_status" in st.session_state:
+    with st.expander("Which company boards were checked"):
+        st.dataframe(pd.DataFrame(st.session_state["company_status"]), hide_index=True)
+    rows = st.session_state.get("company_rows", [])
+    if rows:
+        st.success(f"{len(rows)} finance-type jobs found on company career pages.")
+        st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            column_config={"Apply": st.column_config.LinkColumn("Apply", display_text="Apply on company site")},
+        )
+    else:
+        st.info("No matching finance jobs on these company pages right now. You can add more companies in config.py.")
+
+# ---------- Section 4: Adzuna search ----------
+st.subheader("4. Adzuna search (needs your free Adzuna key)")
+if st.button("Search Adzuna"):
     if not app_id or not app_key:
         st.error("Enter your Adzuna App ID and App Key in the left sidebar.")
         st.stop()
     terms = fields + ([custom.strip()] if custom.strip() else [])
     if not terms or not cities:
-        st.error("Pick at least one job title and one city.")
+        st.error("Pick at least one job title and one city in section 2.")
         st.stop()
 
     resume_skills = [s for s in SKILLS if has_word(s, resume.lower())] if resume.strip() else []
     if not resume_skills:
         resume_skills = SKILLS
 
-    # 1. Search
     jobs = {}
     total = len(terms) * len(cities)
     bar = st.progress(0, text="Searching...")
@@ -117,7 +164,7 @@ if st.button("Search jobs", type="primary"):
             done += 1
             query = term + (" work from home" if remote else "")
             try:
-                for job in fetch(query, city, app_id, app_key, min_salary, full_time):
+                for job in fetch_adzuna(query, city, app_id, app_key, min_salary, full_time):
                     link = job.get("redirect_url")
                     if link and link not in jobs:
                         jobs[link] = job
@@ -127,7 +174,6 @@ if st.button("Search jobs", type="primary"):
             time.sleep(1)
     bar.empty()
 
-    # 2. Filter and score
     limit = EXP_LIMITS[exp]
     must_words = [w.strip().lower() for w in must.split(",") if w.strip()]
     rows = []
@@ -146,48 +192,26 @@ if st.button("Search jobs", type="primary"):
             "Location": job.get("location", {}).get("display_name", ""),
             "Years asked": str(min(years)) + "+" if years else "not stated",
             "Matched skills": ", ".join(matched),
-            "Company site": "",
-            "Naukri": "", "LinkedIn": "", "Indeed": "", "Company careers": "",
-            "Adzuna link": link,
+            "Open job": link,
         })
     rows.sort(key=lambda r: r["Match %"], reverse=True)
+    st.session_state["adzuna_rows"] = rows
 
-    # 3. Company links for the top 25 (keeps it reasonably fast)
-    if rows:
-        cbar = st.progress(0, text="Finding company sites...")
-        top = rows[:25]
-        for i, r in enumerate(top, start=1):
-            r["Company site"] = company_link(r["Adzuna link"])
-            city = r["Location"].split(",")[0].strip() or "India"
-            r.update(search_links(r["Title"], r["Company"], city))
-            cbar.progress(i / len(top), text=f"Finding company site {i} of {len(top)}")
-        cbar.empty()
-
-    st.session_state["rows"] = rows
-
-# Results stay on screen after you click Download (session state keeps them)
-rows = st.session_state.get("rows")
+rows = st.session_state.get("adzuna_rows")
 if rows is not None:
     if not rows:
-        st.info("No jobs matched these filters. Try more cities, more titles, or a higher experience limit.")
+        st.info("No Adzuna jobs matched these filters. Try more cities, more titles, or a higher experience limit.")
     else:
-        st.success(f"{len(rows)} jobs match your filters. Use 'Company site' first. "
-                   "If it's blank, use the search links.")
+        st.success(f"{len(rows)} jobs found. Click 'Open job' to see the listing and its Apply button.")
         df = pd.DataFrame(rows)
         st.dataframe(
-            df.drop(columns=["Adzuna link"]),
+            df,
             hide_index=True,
-            column_config={
-                "Company site": st.column_config.LinkColumn("Company site", display_text="Open company page"),
-                "Naukri": st.column_config.LinkColumn("Naukri", display_text="Search Naukri"),
-                "LinkedIn": st.column_config.LinkColumn("LinkedIn", display_text="Search LinkedIn"),
-                "Indeed": st.column_config.LinkColumn("Indeed", display_text="Search Indeed"),
-                "Company careers": st.column_config.LinkColumn("Company careers", display_text="Search careers"),
-            },
+            column_config={"Open job": st.column_config.LinkColumn("Open job", display_text="Open job")},
         )
         st.download_button(
             "Download results (CSV)",
             df.to_csv(index=False).encode("utf-8"),
-            file_name="jarvis_jobs.csv",
+            file_name="pvb_jobs.csv",
             mime="text/csv",
         )
