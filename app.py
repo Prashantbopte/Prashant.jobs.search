@@ -47,13 +47,32 @@ def fetch_adzuna(term, city, app_id, app_key, min_salary, full_time):
 
 
 def greenhouse_jobs(token):
-    r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
-                     headers=HEADERS, timeout=20)
-    r.raise_for_status()
+    jobs = []
+    page = 1
+    while True:
+        r = requests.get(
+            f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+            params={"page": page, "per_page": 100},
+            headers=HEADERS,
+            timeout=20,
+        )
+        r.raise_for_status()
+        payload = r.json()
+        page_jobs = payload.get("jobs", [])
+        jobs.extend(page_jobs)
+
+        total_pages = (payload.get("meta") or {}).get("total_pages")
+        if total_pages is not None:
+            if page >= total_pages:
+                break
+        elif len(page_jobs) < 100:
+            break
+        page += 1
+
     return [{"title": j.get("title", ""),
              "location": j.get("location", {}).get("name", ""),
              "link": j.get("absolute_url", "")}
-            for j in r.json().get("jobs", [])]
+            for j in jobs]
 
 
 def lever_jobs(token):
@@ -117,6 +136,8 @@ if st.button("Check company career pages", type="primary"):
         status.append({"Company board": token, "Result": "OK", "Jobs checked": len(jobs)})
         for j in jobs:
             title, loc = j["title"], j["location"]
+            if not j["link"]:
+                continue
             if not any(w in title.lower() for w in FINANCE_WORDS):
                 continue
             loc_low = loc.lower()

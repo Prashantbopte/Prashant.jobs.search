@@ -14,4 +14,8 @@ SKILLS = [
 COMPANY_BOARDS = [
     ("greenhouse", "stripe"),
     ("greenhouse", "airbnb"),
+    ("greenhouse", "freshworks"),
+    ("lever", "postman"),
+    ("greenhouse", "coinbase"),
+    ("greenhouse", "cloudflare"),
 ]
