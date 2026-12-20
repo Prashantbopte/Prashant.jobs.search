@@ -47,32 +47,14 @@ def fetch_adzuna(term, city, app_id, app_key, min_salary, full_time):
 
 
 def greenhouse_jobs(token):
-    jobs = []
-    page = 1
-    while True:
-        r = requests.get(
-            f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
-            params={"page": page, "per_page": 100},
-            headers=HEADERS,
-            timeout=20,
-        )
-        r.raise_for_status()
-        payload = r.json()
-        page_jobs = payload.get("jobs", [])
-        jobs.extend(page_jobs)
-
-        total_pages = (payload.get("meta") or {}).get("total_pages")
-        if total_pages is not None:
-            if page >= total_pages:
-                break
-        elif len(page_jobs) < 100:
-            break
-        page += 1
-
+    r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+                     headers=HEADERS, timeout=60)
+    r.raise_for_status()
     return [{"title": j.get("title", ""),
              "location": j.get("location", {}).get("name", ""),
-             "link": j.get("absolute_url", "")}
-            for j in jobs]
+             "link": j.get("absolute_url", ""),
+             "description": re.sub(r"<[^>]+>", " ", j.get("content", "") or "")}
+            for j in r.json().get("jobs", [])]
 
 
 def lever_jobs(token):
@@ -81,7 +63,8 @@ def lever_jobs(token):
     r.raise_for_status()
     return [{"title": j.get("text", ""),
              "location": (j.get("categories") or {}).get("location", ""),
-             "link": j.get("hostedUrl", "")}
+             "link": j.get("hostedUrl", ""),
+             "description": j.get("descriptionPlain", "") or ""}
             for j in r.json()]
 
 
@@ -121,6 +104,10 @@ with col2:
     remote = st.checkbox("Include work-from-home jobs")
     full_time = st.checkbox("Full-time only", value=True)
 
+resume_skills = [s for s in SKILLS if has_word(s, resume.lower())] if resume.strip() else []
+if not resume_skills:
+    resume_skills = SKILLS
+
 # ---------- Section 3: company career pages ----------
 st.subheader("3. Company career pages (apply directly)")
 st.caption("Checks each company's own job board. Finance-type jobs in your chosen cities are shown with a direct Apply link.")
@@ -130,20 +117,28 @@ if st.button("Check company career pages", type="primary"):
     for kind, token in COMPANY_BOARDS:
         try:
             jobs = fetch_company_jobs(kind, token)
-        except requests.RequestException:
-            status.append({"Company board": token, "Result": "Not found or not public", "Jobs checked": 0})
+        except Exception as e:
+            status.append({"Company board": token, "Result": str(e)[:120], "Jobs checked": 0})
             continue
         status.append({"Company board": token, "Result": "OK", "Jobs checked": len(jobs)})
         for j in jobs:
             title, loc = j["title"], j["location"]
-            if not j["link"]:
-                continue
             if not any(w in title.lower() for w in FINANCE_WORDS):
                 continue
             loc_low = loc.lower()
             if not (any(c.lower() in loc_low for c in cities) or "india" in loc_low):
                 continue
-            found.append({"Company": token, "Job title": title, "Location": loc, "Apply": j["link"]})
+            text = f"{title} {j.get('description', '')}".lower()
+            matched = [s for s in resume_skills if has_word(s, text)]
+            found.append({
+                "Match %": round(100 * len(matched) / len(resume_skills)),
+                "Company": token,
+                "Job title": title,
+                "Location": loc,
+                "Matched skills": ", ".join(matched),
+                "Apply": j["link"],
+            })
+    found.sort(key=lambda r: r["Match %"], reverse=True)
     st.session_state["company_status"] = status
     st.session_state["company_rows"] = found
 
@@ -152,9 +147,10 @@ if "company_status" in st.session_state:
         st.dataframe(pd.DataFrame(st.session_state["company_status"]), hide_index=True)
     rows = st.session_state.get("company_rows", [])
     if rows:
-        st.success(f"{len(rows)} finance-type jobs found on company career pages.")
+        shown = rows[:max(10, len(rows))]
+        st.success(f"{len(rows)} finance-type jobs found. Sorted by how well they match your resume.")
         st.dataframe(
-            pd.DataFrame(rows),
+            pd.DataFrame(shown),
             hide_index=True,
             column_config={"Apply": st.column_config.LinkColumn("Apply", display_text="Apply on company site")},
         )
@@ -171,10 +167,6 @@ if st.button("Search Adzuna"):
     if not terms or not cities:
         st.error("Pick at least one job title and one city in section 2.")
         st.stop()
-
-    resume_skills = [s for s in SKILLS if has_word(s, resume.lower())] if resume.strip() else []
-    if not resume_skills:
-        resume_skills = SKILLS
 
     jobs = {}
     total = len(terms) * len(cities)
